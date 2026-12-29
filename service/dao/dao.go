@@ -829,6 +829,20 @@ func SortedTaskTargetsSnapshot() []TaskTarget {
 	return targets
 }
 
+func TaskTargetForStream(clientID uint64, stream pb.ProbeService_RequestTaskServer) (TaskTarget, bool) {
+	serverLock.RLock()
+	defer serverLock.RUnlock()
+	s := serverList[clientID]
+	if s == nil || s.taskStream != stream {
+		return TaskTarget{}, false
+	}
+	return TaskTarget{
+		ServerID: clientID,
+		stream:   s.taskStream,
+		sendLock: &s.sendLock,
+	}, true
+}
+
 func TaskTargetsForServers(ids []uint64) (targets []TaskTarget, offline []uint64) {
 	serverLock.RLock()
 	defer serverLock.RUnlock()

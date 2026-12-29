@@ -10,6 +10,8 @@ const (
 	TaskTypeICMPPing
 	TaskTypeTCPPing
 	TaskTypeCommand
+	// TaskTypeHeartbeat 仅用于 RequestTask 长连接保活，不落库也不触发上报。
+	TaskTypeHeartbeat
 )
 
 type Monitor struct {

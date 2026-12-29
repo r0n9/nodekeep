@@ -3,6 +3,9 @@ package main
 import (
 	"errors"
 	"testing"
+
+	"github.com/r0n9/nodekeep/model"
+	pb "github.com/r0n9/nodekeep/proto"
 )
 
 func TestHTTPTaskOutcome(t *testing.T) {
@@ -213,4 +216,9 @@ func TestParseCertTarget(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDoTaskIgnoresHeartbeat(t *testing.T) {
+	// 传入 nil client：若心跳任务误走到 reportTaskResult 会直接 panic。
+	doTask(nil, &pb.Task{Type: model.TaskTypeHeartbeat})
 }

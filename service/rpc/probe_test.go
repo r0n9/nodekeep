@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -84,5 +85,95 @@ func TestFillClientIPFromContextKeepsReportedIP(t *testing.T) {
 
 	if host.IP != "IPs[IPv4:203.0.113.10,IPv6:]" {
 		t.Fatalf("host IP = %q, want reported IP", host.IP)
+	}
+}
+
+func TestSupportsTaskHeartbeat(t *testing.T) {
+	tests := []struct {
+		name string
+		ctx  context.Context
+		want bool
+	}{
+		{
+			name: "无 metadata",
+			ctx:  context.Background(),
+			want: false,
+		},
+		{
+			name: "未声明心跳头",
+			ctx:  metadata.NewIncomingContext(context.Background(), metadata.Pairs("client_secret", "abc")),
+			want: false,
+		},
+		{
+			name: "值不为 1",
+			ctx:  metadata.NewIncomingContext(context.Background(), metadata.Pairs(TaskHeartbeatHeader, "0")),
+			want: false,
+		},
+		{
+			name: "值为 1",
+			ctx:  metadata.NewIncomingContext(context.Background(), metadata.Pairs(TaskHeartbeatHeader, "1")),
+			want: true,
+		},
+		{
+			name: "值带空白",
+			ctx:  metadata.NewIncomingContext(context.Background(), metadata.Pairs(TaskHeartbeatHeader, " 1 ")),
+			want: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := supportsTaskHeartbeat(tt.ctx); got != tt.want {
+				t.Fatalf("supportsTaskHeartbeat() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestServeTaskStreamSendsHeartbeatAndStopsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	closeCh := make(chan error, 1)
+	sent := 0
+	err := serveTaskStream(ctx, closeCh, func() error {
+		sent++
+		if sent >= 2 {
+			cancel()
+		}
+		return nil
+	}, 5*time.Millisecond)
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if sent < 2 {
+		t.Fatalf("sent = %d, want >= 2", sent)
+	}
+}
+
+func TestServeTaskStreamExitsOnHeartbeatError(t *testing.T) {
+	wantErr := errors.New("send failed")
+	err := serveTaskStream(context.Background(), make(chan error, 1), func() error {
+		return wantErr
+	}, 5*time.Millisecond)
+
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("err = %v, want %v", err, wantErr)
+	}
+}
+
+func TestServeTaskStreamExitsOnCloseCh(t *testing.T) {
+	wantErr := errors.New("stream replaced")
+	closeCh := make(chan error, 1)
+	closeCh <- wantErr
+
+	err := serveTaskStream(context.Background(), closeCh, func() error {
+		t.Fatal("should not send heartbeat after closeCh is ready")
+		return nil
+	}, time.Second)
+
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("err = %v, want %v", err, wantErr)
 	}
 }

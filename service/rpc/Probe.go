@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -14,6 +15,15 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 )
+
+const (
+	// TaskHeartbeatHeader 由新版 Agent 在 RequestTask 请求头中声明，
+	// 服务端仅对携带该声明且值为 "1" 的流发送心跳，避免老 Agent 误上报写脏库。
+	TaskHeartbeatHeader   = "x-nodekeep-heartbeat"
+	taskHeartbeatInterval = 30 * time.Second
+)
+
+var errTaskStreamDetached = errors.New("task stream detached")
 
 type ProbeHandler struct {
 	Auth *AuthHandler
@@ -41,6 +51,9 @@ func (s *ProbeHandler) ReportTask(c context.Context, r *pb.TaskResult) (*pb.Rece
 	var clientID uint64
 	if clientID, err = s.Auth.Check(c); err != nil {
 		return nil, err
+	}
+	if r.GetType() == model.TaskTypeHeartbeat {
+		return &pb.Receipt{Proced: true}, nil
 	}
 	if r.GetType() == model.TaskTypeHTTPGET {
 		// SSL 证书报警
@@ -119,11 +132,56 @@ func (s *ProbeHandler) RequestTask(h *pb.Host, stream pb.ProbeService_RequestTas
 	closeCh := make(chan error, 1)
 	dao.AttachTaskStream(clientID, stream, closeCh)
 	defer dao.DetachTaskStream(clientID, stream)
-	select {
-	case err = <-closeCh:
+
+	if !supportsTaskHeartbeat(stream.Context()) {
+		select {
+		case err = <-closeCh:
+			return err
+		case <-stream.Context().Done():
+			return stream.Context().Err()
+		}
+	}
+
+	if err = stream.SendHeader(metadata.MD{}); err != nil {
 		return err
-	case <-stream.Context().Done():
-		return stream.Context().Err()
+	}
+	sendHeartbeat := func() error {
+		target, ok := dao.TaskTargetForStream(clientID, stream)
+		if !ok {
+			return errTaskStreamDetached
+		}
+		return target.Send(&pb.Task{Type: model.TaskTypeHeartbeat})
+	}
+	return serveTaskStream(stream.Context(), closeCh, sendHeartbeat, taskHeartbeatInterval)
+}
+
+func supportsTaskHeartbeat(ctx context.Context) bool {
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return false
+	}
+	for _, value := range md.Get(TaskHeartbeatHeader) {
+		if strings.TrimSpace(value) == "1" {
+			return true
+		}
+	}
+	return false
+}
+
+func serveTaskStream(ctx context.Context, closeCh <-chan error, sendHeartbeat func() error, interval time.Duration) error {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case err := <-closeCh:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if err := sendHeartbeat(); err != nil {
+				return err
+			}
+		}
 	}
 }
 

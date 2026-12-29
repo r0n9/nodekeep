@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 
 	"github.com/r0n9/nodekeep/cmd/agent/monitor"
 	"github.com/r0n9/nodekeep/model"
@@ -168,7 +169,8 @@ func runClient(client pb.ProbeServiceClient) error {
 		return fmt.Errorf("ReportSystemInfo: %w", err)
 	}
 
-	tasks, err := client.RequestTask(ctx, monitor.GetHost().PB())
+	taskCtx := metadata.AppendToOutgoingContext(ctx, rpc.TaskHeartbeatHeader, "1")
+	tasks, err := client.RequestTask(taskCtx, monitor.GetHost().PB())
 	if err != nil {
 		return fmt.Errorf("RequestTask: %w", err)
 	}
@@ -207,6 +209,9 @@ func receiveTasks(client pb.ProbeServiceClient, tasks pb.ProbeService_RequestTas
 		if err != nil {
 			return err
 		}
+		if task.GetType() == model.TaskTypeHeartbeat {
+			continue
+		}
 		go doTask(client, task)
 	}
 }
@@ -217,6 +222,8 @@ func doTask(client pb.ProbeServiceClient, task *pb.Task) {
 	result.Type = task.GetType()
 	taskData := strings.TrimSpace(task.GetData())
 	switch task.GetType() {
+	case model.TaskTypeHeartbeat:
+		return
 	case model.TaskTypeHTTPGET:
 		start := time.Now()
 		resp, reqErr := httpClient.Get(taskData)
